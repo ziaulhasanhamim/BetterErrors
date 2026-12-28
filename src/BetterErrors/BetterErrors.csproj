@@ -1,30 +1,32 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-    <PropertyGroup>
-        <TargetFramework>net6.0</TargetFramework>
-        <ImplicitUsings>enable</ImplicitUsings>
-        <Nullable>enable</Nullable>
-        <PackageId>BetterErrors</PackageId>
-		<Title>BetterErrors</Title>
-		<Version>1.2.0</Version>
-		<Authors>Ziaul Hasan Hamim</Authors>
-		<Description>A very simple discriminated union of success or error</Description>
-		<PackageLicenseExpression>MIT</PackageLicenseExpression>
-		<PackageTags>bettererrors;result;exceptions;functional-error;discriminated-union;</PackageTags>
-		<PublishRepositoryUrl>true</PublishRepositoryUrl>
-		<RepositoryUrl>https://github.com/ziaulhasanhamim/BetterErrors</RepositoryUrl>
-        <GenerateDocumentationFile>true</GenerateDocumentationFile>
-		<GeneratePackageOnBuild>true</GeneratePackageOnBuild>
-		<NoWarn>1591;1573</NoWarn>
-        <PackageIcon>icon.png</PackageIcon>
-    </PropertyGroup>
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>15</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>1591;1573</NoWarn>
 
-    <ItemGroup>
-		<None Include="../../assets/icon.png" Pack="true" PackagePath="" />
-	</ItemGroup>
+    <PackageId>BetterErrors</PackageId>
+    <Title>BetterErrors</Title>
+    <Version>2.0.0</Version>
+    <Authors>Ziaul Hasan Hamim</Authors>
+    <Description>Zero-boxing C# 15 discriminated union Result and structured Fault types for .NET.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageTags>bettererrors;result;error-handling;discriminated-union;csharp15;aot;zero-allocation</PackageTags>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <RepositoryUrl>https://github.com/ziaulhasanhamim/BetterErrors</RepositoryUrl>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+  </PropertyGroup>
 
-    <ItemGroup>
-      <PackageReference Include="Nopen.NET" Version="1.0.1" />
-    </ItemGroup>
+  <ItemGroup>
+    <None Include="../../Assets/icon.png" Pack="true" PackagePath="" />
+    <None Include="../../README.md" Pack="true" PackagePath="" />
+  </ItemGroup>
 
 </Project>

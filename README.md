@@ -1,279 +1,154 @@
-<div align="center">
-
 # BetterErrors
-### A very simple discriminated union of success or error
 
-`dotnet add package BetterErrors`
+Zero-boxing C# 15 discriminated union `Result` and structured `Fault` types for .NET 11.
 
-</div>
+```bash
+dotnet add package BetterErrors
+```
 
-- [Getting Started](#getting-started)
-- [A more practical example](#a-more-practical-example)
-- [Usage](#usage)
-    - [Creating `Result<T>`](#creating-resultt)
-        - [Creating `Result<T>` from `IError`](#creating-resultt-from-ierror)
-    - [Checking if the `Result<T>` is an error](#checking-if-the-resultt-is-an-error)
-    - [Accessing the `Result<T>` result](#accessing-the-resultt-result)
-        - [Accessing the Value](#accessing-the-value)
-        - [Accessing the Error](#accessing-the-error)
-    - [Performing actions based on the `Result<T>` result](#performing-actions-based-on-the-resultt-result)
-        - [Match](#match)
-        - [Switch](#switch)
-        - [Map](#map)
-- [Result without a type](#result-without-a-type)
-- [Error Types](#error-types)
-    - [Built-in Error Types](#built-in-error-types)
-    - [Custom error](#custom-error)
-        - [Benefit of implementing `IError` interface](#benefit-of-implementing-ierror-interface)
-        - [Benefit of inheriting `Error` record](#benefit-of-inheriting-error-record)
-        - [Examples](#examples)
-- [Suggestions and Changes](#suggestions-and-changes)
-- [Credits](#credits)
+## What Changed in v2.0
 
-# Getting Started
+- **C# 15 native `[Union]` structs with zero boxing** — `Result`, `Result<T>`, and `Result<T, TError>` implement `[Union]` / `IUnion` with `HasValue` + `TryGetValue(out ...)` so pattern matching and `switch` expressions never box value types.
+- **Compact memory layout** — `Result` is **8 bytes**, `Result<long>` / `Result<string>` are **16 bytes**, and `Result<Guid>` / `Result<decimal>` are **24 bytes** using a single internal `SuccessSentinel` reference.
+- **No `IError` interface** — `Fault` is an abstract record base type, so every built-in and custom error converts implicitly into `Result` and `Result<T>`.
+- **Safe `default`** — `default(Result)` and `default(Result<T>)` report `IsUninitialized == true`, `HasValue == false`, `IsSuccess == false`, and `IsFailure == false`.
+- **Zero dependencies & AOT compatible** — `IsAotCompatible=true`, no `Nopen.NET`.
+- **Fixed `AggregateError.Message`** — always returns a formatted summary instead of throwing `InvalidOperationException`.
 
+## Quick Start
 
-```cs
-Result<User> GetUser(Guid id = default)
+```csharp
+using BetterErrors;
+
+Result<User> GetUser(Guid id)
 {
-    if (id == default)
-    {
-        return new Error("Id is required");
-    }
+    if (id == Guid.Empty)
+        return Fault.Validation("id", "User ID is required.");
 
-    return new User(Name: "Amichai");
+    var user = FindUser(id);
+    return user is null
+        ? Fault.NotFoundFor("User", id)
+        : user;
+}
+
+// Exhaustive C# 15 union switch (zero boxing)
+var message = GetUser(userId) switch
+{
+    User user => $"Hello, {user.Name}",
+    NotFoundError nf => $"404: {nf.Message}",
+    ValidationError ve => $"400: {ve.Errors.Length} field error(s)",
+    Fault fault => $"[{fault.Code}] {fault.Message}",
+};
+```
+
+> **Note on `Result<T>.Value`:** C# 15 `[Union]` requires a public `object? Value { get; }` property (`CS9386`). It is hidden from IntelliSense via `[EditorBrowsable(EditorBrowsableState.Never)]`. Use `GetValue()`, `TryGetValue(out T value)`, `ValueOr(fallback)`, `Deconstruct`, or pattern matching instead.
+
+## Typed Errors with `Result<T, TError>`
+
+Use `Result<T, TError>` when a function has a closed error type (including value types like `enum` or `readonly struct`):
+
+```csharp
+public enum MathError : byte { DivideByZero, Overflow }
+
+static Result<int, MathError> Divide(int a, int b)
+{
+    if (b == 0) return MathError.DivideByZero;
+    if (a == int.MinValue && b == -1) return MathError.Overflow;
+    return a / b;
+}
+
+var text = Divide(10, 0) switch
+{
+    int q => q.ToString(),
+    MathError.DivideByZero => "Cannot divide by zero",
+    MathError.Overflow => "Overflow",
+    MathError other => $"Math error: {other}",
+};
+```
+
+When `T` and `TError` are the same type (for example `Result<string, string>`), use `Ok(...)`, `Fail(...)`, and `TryGetError(out var error)` to avoid overload ambiguity.
+
+## Chaining & Async Composition
+
+```csharp
+var port = ParsePort("70000")
+    .Ensure(p => p is >= 1 and <= 65535, Fault.Validation("port", "Out of range."))
+    .Map(p => new Uri($"http://localhost:{p}"))
+    .Recover(_ => new Uri("http://localhost:8080"));
+
+var saved = await LoadUserAsync(id)
+    .BindAsync(user => SaveAuditAsync(user))
+    .MatchAsync(
+        () => "Saved",
+        fault => $"Failed ({fault.ToHttpStatusCode()}): {fault.Message}");
+```
+
+Stateless `TState` overloads are provided for `Match`, `Switch`, `Map`, `MapError`, `Bind`, `Tap`, `TapError`, `Ensure`, and `ValueOr` to avoid closure allocations on hot paths.
+
+## Built-in Fault Types
+
+All built-in errors are `sealed record` types inheriting from `Fault`:
+
+| Type | Category | HTTP | Retryable |
+| --- | --- | --- | --- |
+| `Error` | `General` | 400 | No |
+| `ValidationError` | `Validation` | 400 | No |
+| `UnauthorizedError` | `Unauthorized` | 401 | No |
+| `ForbiddenError` | `Forbidden` | 403 | No |
+| `NotFoundError` | `NotFound` | 404 | No |
+| `TimeoutError` | `Timeout` | 408 | Yes |
+| `ConflictError` | `Conflict` | 409 | No |
+| `PreconditionError` | `Precondition` | 412 | No |
+| `UnprocessableError` | `Unprocessable` | 422 | No |
+| `RateLimitError` | `RateLimited` | 429 | Yes |
+| `CancelledError` | `Cancelled` | 499 | No |
+| `DependencyError` | `Dependency` | 502 | Yes |
+| `UnavailableError` | `Unavailable` | 503 | Yes |
+| `UnexpectedError` | `Unexpected` | 500 | No |
+| `AggregateError` | `Aggregate` | 400 | If all are |
+
+Every `Fault` supports:
+- `ErrorCode` (ordinal equality, dot-delimited `CategoryPrefix`, implicit `string` conversion)
+- `Cause` chain inspection: `fault.Is<T>()`, `fault.As<T>()`, `fault.HasCode(code)`, `fault.ContainsCode(code)`
+- `Help` remediation hints, `Metadata` (null by default), opt-in `WithSource()` caller info
+- `ToHttpStatusCode()` and `ToGrpcStatusCode()` mappings
+
+## Custom Faults
+
+```csharp
+public sealed record ConfigNotFoundError(string Path)
+    : Fault($"Configuration file '{Path}' was not found.", ErrorCode.From("Config.NotFound"))
+{
+    public override ErrorCategory Category => ErrorCategory.NotFound;
 }
 ```
 
-```cs
-GetUser(...).Switch(
-    user => Console.WriteLine(user),
-    error => Console.WriteLine(error.Message));
-```
-
-# A more practical example
-
-```csharp
-public Result<User> CreateUser(string name, string email)
-{
-    List<FieldErrorInfo> fieldErrors = new();
-
-    if (name.Length < 2)
-    {
-        fieldErrors.Add(new("Name", "Name is too short"));
-    }
-
-    if (name.Length > 100)
-    {
-        fieldErrors.Add(new("Name", "Name is too long"));
-    }
-
-    if (!validateEmail(email))
-    {
-        fieldErrors.Add(new("Email", "Email is invalid"));
-    }
-
-    if (fieldErrors.Count > 0)
-    {
-        return new ValidationError("Provided data is not valid", fieldErrors);
-    }
-    ......User creation logic
-}
-```
-
-```csharp
-public Task<ErrorOr<User>> AddUserAsync(string name, string email)
-{
-    return CreateUser(name, email).Map<User>(async user => // Note: You have to pass the generic type parameter explicitly for map method
-    {
-        await _dbContext.AddAsync(user);
-        return user;
-    });
-}
-```
-
-```csharp
-[HttpGet("/users/create")]
-public async Task<IActionResult> CreateUser(CreateUserRequest req)
-{
-    Result<User> userResult = await _repo.AddUserAsync(req.Name, req.Email);
-
-    return userResult.Match(
-        user => Ok(user),
-        error => MapToActionResult(error));
-}
-
-public IActionResult MapToActionResult(IError err) => err switch
-{
-    ValidationError vErr => BadRequest(new { Errors = vErr.ErrorInfos, Message = vErr.Message }),
-    NotFoundError nErr => NotFound(new { Message = nErr.Message }),
-    _ => Problem()
-}
-```
-
-# Usage
-
-## Creating `Result<T>`
-
-There are implicit converters from `T`, `Error`, `List<Error>`, `Error[]` to `Result<T>`
-
-### Creating `Result<T>` from `IError`
-
-`IError` is an interface and C# doesn't support implicit conversion from/to interface. So you have to call a Method `ToResult` on `IError`
-
-```csharp
-IError err = ...;
-Result<T> result = Result.FromErr<T>(err);
-// or
-Result<T> result = err.ToResult<T>();
-```
-
-## Checking if the `Result<T>` is an error
-
-```csharp
-if (result.IsFailure)
-{
-    // result is an error
-}
-```
-
-## Accessing the `Result<T>` result
-
-### Accessing the Value
-
-```csharp
-Result<int> result = Result.From(5);
-
-var value = result.Value;
-```
-
-### Accessing the Error
-
-```csharp
-Result<int> result = new NotFoundError(...);
-
-IError value = result.Error;
-```
-
-
-## Performing actions based on the `Result<T>` result
-
-### `Match`
-
-```csharp
-string foo = result.Match(
-    value => value,
-    error => $"err: {error.Message}");
-```
-
-### `Switch`
-
-Actions that don't return a value on the value or list of errors
-
-```csharp
-result.Switch(
-    value => Console.WriteLine(value),
-    error => Console.WriteLine($"err: {error.Message}"));
-```
-
-### `Map`
-
-Map method takes a delegate which will transform success result to `Result<TMap>`. The delegate will only be called if `Result<T>` contains a success result. If `Result<T>` is contains a failure result then a `Result<TMap>` will be constructed with the errors inside `Result<T>`
-
-
-```csharp
-Result<string> userNameResult = userResult.Map<string>(user => user.Username);
-```
-
-**Note: Pass the generic type parameter explicitly for Map method**
-
-You can even return error in Map method
-
-```csharp
-Result<string> userNameResult = userResult.Map<string>(user => 
-{
-    if(user.HasName)
-    {
-        return user.Username;
-    }
-    return new Error("user doesn't have username");
-});
-```
-
-## Result without a type
-
-```csharp
-Result DeleteUser(Guid id)
-{
-    var user = await _userRepository.GetByIdAsync(id);
-    if (user is null)
-    {
-        return new NotFoundError("User not found");
-    }
-
-    await _userRepository.DeleteAsync(user);
-    return Result.Success;
-}
-```
-
-## Error Types
-
-### Built-in Error Types
-
-- Error
-- ValidationError,
-- AggregateError,
-- NotFoundError
-
-
-### Custom error
-
-You can create your own error type. You can either implement the `IError` interface or inherit the `Error` record. 
-
-#### Benefit of implementing `IError` interface
-
-You get more control on your type. But you can't implicitly convert it to Result<T>
-
-#### Benefit of inheriting `Error` record
-
-Can be converted Implicitly to Result<T>
-
-#### Examples
-```csharp
-FileNotFoundError notFoundErr = new("file.txt");
-Result<T> result = Result.FromErr<T>(notFoundErr); // Ok
-Result<T> result = notFoundErr.ToResult<T>(); // Ok
-Result<T> result = notFoundErr; // Error
-
-public class FileNotFoundError : IError
-{
-    public FileNotFoundError(string fileName)
-    {
-        FileName = fileName;
-    }
-
-    public string FileName { get; }
-
-    public string Message => $"{FileName} was not found";
-
-    public string Code => nameof(FileNotFoundError);
-}
-```
-
-```csharp
-FileNotFoundError notFoundErr = new("file.txt");
-Result<T> result = Result.FromErr<T>(notFoundErr); // Ok
-Result<T> result = notFoundErr.ToResult<T>(); // Ok
-Result<T> result = notFoundErr; // Ok too
-
-public record FileNotFoundError(string FileName) : Error($"{FileName} was not found", nameof(FileNotFoundError));
-```
-
-## Suggestions and Changes
-
-Any suggestion on improving this project will be helpful
-
-## Credits
-
-- [ErrorOr](https://github.com/amantinband/error-or) - A simple, fluent discriminated union of an error or a result. BetterErrors package is directly inspired from ErrorOr package with the benefits of error customization
-
+## Roslyn Analyzers
+
+`BetterErrors.Analyzers` ships three compile-time checks (zero runtime overhead):
+
+| Rule | Severity | What it catches |
+| --- | --- | --- |
+| `BE0001` | Warning | Ignoring a `Result`, `Result<T>`, or `Result<T, TError>` return value |
+| `BE0003` | Warning | Using uninitialized `default(Result)` / `default` literal (exempts `out` assignments) |
+| `BE0007` | Warning | Reading `.Value` directly (boxes via `IUnion.Value`; prefer `GetValue()`, `TryGetValue`, or pattern matching) |
+
+## Benchmarks
+
+Measured with BenchmarkDotNet `0.16.0-preview.2` (`ShortRun`) on macOS Sequoia 15.7.4, Apple M1, `.NET 11.0.0` (Arm64 RyuJIT). Full tables and reproduction commands live in [`benchmarks/README.md`](benchmarks/README.md).
+
+| Scenario | Mean | Allocated |
+| --- | ---: | ---: |
+| `Result<int, MathError>` ok `switch` | 1.498 ns | 0 B |
+| `Result<int>` ok `switch` (custom `[Union]`) | 1.672 ns | 0 B |
+| C# 15 shorthand `union` ok `switch` | 7.064 ns | 24 B |
+| `Result<int>` failure (cached `Fault`) | 2.035 ns | 0 B |
+| `Exception` throw + catch | 1,025.230 ns | 296 B |
+| `Match` ok (`TState` stateless, no-inline) | 3.245 ns | 0 B |
+| `Match` ok (capturing lambda, no-inline) | 24.376 ns | 112 B |
+| `ValueTask<Result<int>>` await (sync complete) | 12.69 ns | 0 B |
+| `Task<Result<int>>` await (sync complete) | 27.39 ns | 152 B |
+
+## License
+
+MIT
